@@ -1,0 +1,11 @@
+# Cloudflare named tunnel: exposes the local relay (127.0.0.1:8000) at a fixed HTTPS hostname.
+#   cloudflared tunnel login
+#   cloudflared tunnel create remotepc
+#   cloudflared tunnel route dns remotepc remotepc.example.com
+# Copy to ~/.cloudflared/config.yml and fill in the values. Never commit the credentials JSON.
+tunnel: <TUNNEL-ID>
+credentials-file: C:\Users\<you>\.cloudflared\<TUNNEL-ID>.json
+ingress:
+  - hostname: remotepc.example.com
+    service: http://127.0.0.1:8000
+  - service: http_status:404
