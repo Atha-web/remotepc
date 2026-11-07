@@ -218,7 +218,7 @@ class Room:
 
 
 hub: dict[str, Room] = {}
-DESKTOP_PREFIXES = ("screen.", "input.")  # served by the helper when it is connected
+DESKTOP_PREFIXES = ("screen.", "input.", "privacy.")  # served by the helper when it is connected
 
 
 async def safe_send(ws: WebSocket, data):
