@@ -11,7 +11,7 @@ LOCK SCREEN and login screen, which ordinary programs cannot.
 
 Installed (read-only for normal users) under C:\\ProgramData\\RemoteAccess by install-system.ps1.
 """
-import asyncio, ctypes, hashlib, io, json, os, queue, sys, threading, time
+import asyncio, ctypes, hashlib, io, json, os, queue, subprocess, sys, threading, time
 from ctypes import wintypes as wt
 from pathlib import Path
 
@@ -166,6 +166,122 @@ def _init_winapi():
     sig(g32.GetDIBits, ctypes.c_int, VP, VP, wt.UINT, wt.UINT, VP, VP, wt.UINT)
     sig(g32.DeleteObject, wt.BOOL, VP)
     sig(g32.DeleteDC, wt.BOOL, VP)
+    sig(g32.GetStockObject, VP, ctypes.c_int)
+    sig(k32.GetModuleHandleW, VP, wt.LPCWSTR)
+    sig(u32.OpenDesktopW, VP, wt.LPCWSTR, wt.DWORD, wt.BOOL, wt.DWORD)
+    sig(u32.RegisterClassW, wt.WORD, VP)
+    sig(u32.CreateWindowExW, VP, wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        ctypes.c_int, VP, VP, VP, VP)
+    sig(u32.SetLayeredWindowAttributes, wt.BOOL, VP, wt.DWORD, ctypes.c_ubyte, wt.DWORD)
+    sig(u32.SetWindowDisplayAffinity, wt.BOOL, VP, wt.DWORD)
+    sig(u32.ShowWindow, wt.BOOL, VP, ctypes.c_int)
+    sig(u32.SetWindowPos, wt.BOOL, VP, VP, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT)
+    sig(u32.DestroyWindow, wt.BOOL, VP)
+    sig(u32.PeekMessageW, wt.BOOL, VP, VP, wt.UINT, wt.UINT, wt.UINT)
+    sig(u32.TranslateMessage, wt.BOOL, VP)
+    sig(u32.DispatchMessageW, ctypes.c_ssize_t, VP)
+    sig(u32.DefWindowProcW, ctypes.c_ssize_t, VP, wt.UINT, wt.WPARAM, wt.LPARAM)
+    sig(u32.LockWorkStation, wt.BOOL)
+    sig(u32.WindowFromPoint, VP, wt.LONG, wt.LONG)
+
+
+class WNDCLASSW(ctypes.Structure):
+    pass
+
+
+WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, VP, wt.UINT, wt.WPARAM, wt.LPARAM)
+WNDCLASSW._fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                      ("cbWndExtra", ctypes.c_int), ("hInstance", VP), ("hIcon", VP), ("hCursor", VP),
+                      ("hbrBackground", VP), ("lpszMenuName", wt.LPCWSTR), ("lpszClassName", wt.LPCWSTR)]
+
+
+class MSG(ctypes.Structure):
+    _fields_ = [("hwnd", VP), ("message", wt.UINT), ("wParam", wt.WPARAM), ("lParam", wt.LPARAM), ("time", wt.DWORD),
+                ("ptx", wt.LONG), ("pty", wt.LONG)]
+
+
+def _wndproc(hwnd, msg, wp, lp):
+    return u32.DefWindowProcW(hwnd, msg, wp, lp)
+
+
+_WNDPROC_REF = WNDPROC(_wndproc)  # keep alive for the process lifetime
+
+
+class Privacy:
+    """Black, click-through, topmost cover over the physical screen that is EXCLUDED from screen capture,
+    so the phone still sees the real desktop. It is a window owned by the SYSTEM worker: it takes no focus,
+    ordinary programs cannot close it, and it disappears if the worker dies. Fails safe: if Windows will not
+    exclude it from capture it is never shown (otherwise the phone would see black too)."""
+    CLASS = "RemoteAccessPrivacyCover"
+
+    def __init__(self):
+        self.on, self.hwnd, self.error = False, None, None
+        self._stop, self._ready, self._ok, self._t = threading.Event(), threading.Event(), False, None
+
+    def set(self, on: bool):
+        if on and not self.on:
+            self._stop.clear()
+            self._ready.clear()
+            self._ok, self.error = False, None
+            self._t = threading.Thread(target=self._run, daemon=True)
+            self._t.start()
+            self._ready.wait(5)
+            if not self._ok:
+                raise RuntimeError(self.error or "privacy cover failed to start")
+            self.on = True
+        elif not on and self.on:
+            self._stop.set()
+            self._t.join(3)
+            self.on = False
+
+    def _run(self):
+        hwnd = None
+        try:
+            hd = u32.OpenDesktopW("Default", 0, False, 0x10000000)
+            if not hd or not u32.SetThreadDesktop(hd):
+                raise OSError("cannot attach to the Default desktop")
+            inst = k32.GetModuleHandleW(None)
+            wc = WNDCLASSW()
+            wc.lpfnWndProc, wc.hInstance, wc.hbrBackground, wc.lpszClassName = _WNDPROC_REF, inst, g32.GetStockObject(4), self.CLASS
+            u32.RegisterClassW(ctypes.byref(wc))  # 'already exists' on re-enable is fine
+            x, y, w, h = (u32.GetSystemMetrics(i) for i in (76, 77, 78, 79))  # whole virtual screen
+            # TOPMOST | TOOLWINDOW | TRANSPARENT (click-through) | LAYERED | NOACTIVATE (never takes focus)
+            ex = 0x8 | 0x80 | 0x20 | 0x80000 | 0x08000000
+            hwnd = u32.CreateWindowExW(ex, self.CLASS, "RemoteAccessPrivacy", 0x80000000, x, y, w, h, None, None, inst, None)
+            if not hwnd:
+                raise ctypes.WinError(ctypes.get_last_error())
+            u32.SetLayeredWindowAttributes(hwnd, 0, 255, 2)  # opaque, but required for click-through
+            if not u32.SetWindowDisplayAffinity(hwnd, 0x11):  # WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+)
+                raise OSError("Windows refused to exclude the cover from screen capture")
+            u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            self.hwnd, self._ok = hwnd, True
+            self._ready.set()
+            msg, last = MSG(), 0
+            while not self._stop.is_set():
+                while u32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
+                    u32.TranslateMessage(ctypes.byref(msg))
+                    u32.DispatchMessageW(ctypes.byref(msg))
+                if time.time() - last > 1:  # stay above other topmost windows
+                    u32.SetWindowPos(hwnd, VP(-1), 0, 0, 0, 0, 0x13)  # HWND_TOPMOST, NOSIZE|NOMOVE|NOACTIVATE
+                    last = time.time()
+                time.sleep(0.05)
+        except Exception as e:
+            self.error = str(e)
+            log("privacy cover error:", e)
+        finally:
+            if hwnd:
+                u32.DestroyWindow(hwnd)
+            self.hwnd = None
+            self._ready.set()
+
+
+def lock_now():
+    try:
+        if u32.LockWorkStation():
+            return
+    except Exception:
+        pass
+    subprocess.Popen(["rundll32.exe", "user32.dll,LockWorkStation"])
 
 
 class Desk:
@@ -317,6 +433,9 @@ class Worker:
         self.q = queue.Queue()
         self.stream = None  # dict(fps,width,quality) while streaming
         self.ws = self.loop = self.fut = None
+        self.privacy = Privacy()
+        self.autolock = int(cfg.get("autolock_seconds", 60))  # lock PC this long after the last phone disconnects
+        self.n_clients, self.no_clients_since = 0, None
 
     # ---- desktop thread: all capture + input happens here so SetThreadDesktop applies to it
     def desk_thread(self):
@@ -375,12 +494,20 @@ class Worker:
         t = m.get("type", "")
         try:
             if t == "_clients":
-                if m.get("n") == 0:
+                self.n_clients = m.get("n", 0)
+                self.no_clients_since = time.time() if self.n_clients == 0 else None
+                if self.n_clients == 0:
                     self.q.put(("stop",))
                 return
-            gate = "screen" if t.startswith("screen.") else "input"
+            gate = "screen" if t.startswith(("screen.", "privacy.")) else "input"
             if not self.allow.get(gate):
                 raise PermissionError(f"'{gate}' is disabled in the helper config")
+            if t == "privacy.get":
+                return await self.reply(m, ok=True, data={"on": self.privacy.on, "autolock": self.autolock})
+            if t == "privacy.set":
+                await asyncio.to_thread(self.privacy.set, bool(m.get("on")))
+                log("privacy mode", "ON" if self.privacy.on else "OFF")
+                return await self.reply(m, ok=True, data={"on": self.privacy.on, "autolock": self.autolock})
             if t == "screen.start":
                 w, h = screen_size()
                 self.q.put(("start", {"fps": min(max(int(m.get("fps", 8)), 1), 20),
@@ -397,9 +524,24 @@ class Worker:
         except Exception as e:
             await self.reply(m, ok=False, error=f"{type(e).__name__}: {e}")
 
+    async def watchdog(self):
+        """Privacy mode must never outlive the phone: when nobody is connected for `autolock` seconds
+        (phone closed, lost signal, internet down) remove the cover and lock the PC."""
+        while True:
+            await asyncio.sleep(5)
+            try:
+                if self.privacy.on and self.autolock and self.no_clients_since is not None \
+                        and time.time() - self.no_clients_since >= self.autolock:
+                    log(f"no phone connected for {self.autolock}s -> removing privacy cover and locking the PC")
+                    await asyncio.to_thread(self.privacy.set, False)
+                    lock_now()
+            except Exception as e:
+                log("watchdog error:", repr(e))
+
     async def run(self):
         import websockets
         self.loop = asyncio.get_running_loop()
+        asyncio.create_task(self.watchdog())
         threading.Thread(target=self.desk_thread, daemon=True).start()
         url = self.cfg["server"].replace("http", "ws", 1) + "/ws/agent"
         delay = 1
@@ -415,7 +557,8 @@ class Worker:
                         if isinstance(raw, str):
                             asyncio.create_task(self.handle(json.loads(raw)))
             except Exception as e:
-                log(f"disconnected ({e!r}); retry in {delay}s")
+                log(f"disconnected ({str(e)[:80]}); retry in {delay}s")
+            self.n_clients, self.no_clients_since = 0, time.time()  # cloud link lost = no phone
             self.q.put(("stop",))
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30)
@@ -446,10 +589,31 @@ def selftest(out):
     print("vk('c') =", hex(vk_of("c")), "vk('enter') =", hex(vk_of("enter")))
 
 
+def selftest_privacy():
+    """Shows the black cover for ~3 s and checks that capture still sees the real desktop."""
+    from PIL import ImageStat
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    _init_winapi()
+    w, h = screen_size()
+    lum = lambda im: round(ImageStat.Stat(im.convert("L")).mean[0], 1)
+    before = lum(grab(w, h))
+    pv = Privacy()
+    pv.set(True)
+    time.sleep(1.5)
+    after = lum(grab(w, h))
+    top = u32.WindowFromPoint(w // 2, h // 2)
+    time.sleep(1.5)
+    pv.set(False)
+    print(f"mean brightness before={before} with-cover={after}  (equal => cover is hidden from capture)")
+    print("click-through:", top != pv.hwnd and top is not None, "| window under centre point:", top)
+
+
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "worker"
     if mode == "supervisor":
         supervisor()
+    elif mode == "selftest-privacy":
+        selftest_privacy()
     elif mode == "selftest":
         selftest(sys.argv[2] if len(sys.argv) > 2 else "frame.jpg")
     else:
