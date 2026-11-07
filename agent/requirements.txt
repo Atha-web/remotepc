@@ -1,0 +1,7 @@
+websockets>=12
+psutil
+mss
+Pillow
+pyautogui
+pyperclip
+send2trash
