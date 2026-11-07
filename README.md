@@ -49,6 +49,7 @@ supervisor (session 0) keeps a worker alive in the active console session; the w
 desktop* (Default ↔ Winlogon), captures it and injects input, and connects to the relay as role `helper`.
 It also works at the login screen after a reboot, before the agent has started.
 Limits: Windows Hello (fingerprint/face) and Ctrl+Alt+Del can't be sent; a sleeping PC is unreachable.
+Disable with `"lock_screen": false` in `C:\ProgramData\RemoteAccess\helper.json`.
 
 ### Privacy mode (limits)
 Covers the laptop's own screen with a black, click-through window that is excluded from capture, hides the
@@ -56,9 +57,8 @@ mouse pointer, and locks the PC ~60 s after the last phone disconnects (`autoloc
 **Windows shell popups (right-click menus, Start, taskbar flyouts such as the keyboard-layout picker) live in a
 higher system layer than any normal window and can still appear above the cover.** Hiding them would need a
 display-level blackout (gamma ramp, requires the registry value `GdiICMGammaRange=256`), which is not enabled.
-Tested alternatives that do not work: Magnification-API black effect (also blanks screen capture),
-display gamma without the registry value (Windows rejects it), monitor power-off (injected input wakes it).
-Disable with `"lock_screen": false` in `C:\ProgramData\RemoteAccess\helper.json`.
+Tried and rejected: Magnification-API black effect (it also blanks screen capture) and display gamma without the
+registry value (Windows rejects it). Not tried: turning the monitor off (injected input is expected to wake it).
 
 ## Security – read this
 This gives full control of your laptop (including unlocking it) to whoever holds your login. Use a long unique
