@@ -28,7 +28,7 @@ def pair(server, code, name):
     server = server.rstrip("/")
     req = urllib.request.Request(server + "/api/agent/register",
                                  data=json.dumps({"code": code, "name": name}).encode(),
-                                 headers={"Content-Type": "application/json"})
+                                 headers={"Content-Type": "application/json", "User-Agent": "RemoteAccessAgent/1.0"})
     try:
         r = json.load(urllib.request.urlopen(req))
     except Exception as e:
