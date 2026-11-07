@@ -293,6 +293,13 @@ function tScreen(m) {
       h('p', { class: 'mut' }, 'Locked screen? Tap the screen (or Space) to wake it, type your PIN/password above, tick "Press Enter after sending" and tap Send. '),
       h('p', { class: 'mut' }, 'Tap = click · double-tap = double-click · long-press = right-click · swipe = scroll (or drag with Drag mode).')));
   start();
+  // Privacy mode (only available when the lock-screen helper is connected)
+  const pv = h('input', { type: 'checkbox', style: 'width:auto' });
+  pv.onchange = async () => { try { const r = await rpc('privacy.set', { on: pv.checked }); pv.checked = r.on; toast(r.on ? 'Privacy mode on: the laptop screen is black' : 'Privacy mode off'); } catch (e) { pv.checked = !pv.checked; toast(e.message); } };
+  const pvCard = h('div', { class: 'card', style: 'display:none;margin-top:12px' }, h('label', { class: 'row' }, pv, h('b', {}, 'Privacy mode')),
+    h('p', { class: 'mut' }, "Blacks out the laptop's own screen while you keep seeing and controlling it here. The PC locks itself about a minute after this phone disconnects."));
+  wrap.after(pvCard);
+  rpc('privacy.get').then(r => { pv.checked = r.on; pvCard.style.display = ''; }).catch(() => {});
 }
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
