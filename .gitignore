@@ -1,0 +1,11 @@
+# secrets & runtime data - never commit
+server/data/
+*.key
+*.db
+.env
+*.pem
+cred.json
+helper.json
+.remote_agent.json
+__pycache__/
+*.pyc
