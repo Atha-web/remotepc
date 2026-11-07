@@ -1,52 +1,64 @@
 # Remote Access – control your Windows laptop from your phone
 
 ```
-Phone browser (PWA) ──WSS──▶ Cloud server (FastAPI relay) ◀──WSS── Laptop agent (Python)
+Phone browser (PWA) ──WSS──▶ Relay server (FastAPI) ◀──WSS── Agent  (user session: files, terminal, apps…)
+                                                     ◀──WSS── Helper (SYSTEM: screen + input, works on the lock screen)
 ```
-Both phone and laptop connect **outbound** to the server, so it works across any network with no port-forwarding.
+Everything connects **outbound** to the relay, so no port-forwarding is needed.
 
-## 1. Deploy the server (needs HTTPS + WebSocket support)
-Any host that runs a container works (Fly.io, Railway, Render, a VPS behind Caddy/nginx).
-```
-cd server
-docker build -t remote-access .
-docker run -p 8000:8000 -v ra-data:/data -e SECRET_KEY=$(openssl rand -hex 32) remote-access
-```
-Put it behind HTTPS (the platform usually does this). **After creating your account, redeploy with
-`ALLOW_REGISTRATION=false`** so nobody else can sign up.
+## Hosting the relay
+**A. Self-host on the laptop with a Cloudflare Tunnel (free, what this repo's installer does)**
+1. Install `cloudflared`, then `cloudflared tunnel login`, `tunnel create remotepc`, `tunnel route dns remotepc remotepc.example.com`
+   (see `deploy/cloudflared-config.example.yml`). The domain's DNS must be on Cloudflare.
+2. Run `install-system.ps1` (approve the UAC prompt). It installs everything under
+   `C:\ProgramData\RemoteAccess` (admin-only), using a private copy of Python, and registers three boot-time
+   SYSTEM tasks: `RemoteAccess-server`, `RemoteAccess-tunnel`, `RemoteAccess-helper`. It also disables
+   sleep on AC power. **Re-run it after changing anything in `server/` or `helper/`.**
 
-Local test: `cd server && pip install -r requirements.txt && uvicorn main:app --port 8000`
+**B. Any container host** (needs HTTPS + WebSockets): `cd server && docker build -t remote-access .`
+(set `SECRET_KEY`, mount `/data`). Without the installer you won't have the lock-screen helper.
 
-## 2. Pair the laptop
-Open the site on your phone → create account → "Generate pairing code", then on the laptop:
+After creating your account set `ALLOW_REGISTRATION=false` so nobody else can sign up.
+
+## Pair the laptop
+Phone → create account → "Generate pairing code", then on the laptop:
 ```
 cd agent
 pip install -r requirements.txt
 python agent.py pair --server https://YOUR-SERVER --code 12345678 --name "My Laptop"
+python agent.py install-startup      # start agent at login
 python agent.py run
-python agent.py install-startup     # optional: auto-start at login
 ```
+Run `install-system.ps1` **after** pairing: it copies the device token into the helper's admin-only config.
 
-## 3. Use it
-Open the site on your phone, tap the laptop, and use the tabs. "Add to Home Screen" installs it as an app.
-
+## Using it
 | Tab | What it does |
 |---|---|
-| Home | CPU/RAM/disk/battery, media + volume keys, lock/sleep/restart/shutdown, open URL, clipboard sync |
-| Apps | Open windows (view / close), searchable launcher for every installed app |
-| Files | Browse all drives, upload, download, edit text, rename, delete (to Recycle Bin), new folder |
-| Terminal | cmd / PowerShell with live output, stop button |
-| Screen | Live screen with touch control (tap, double-tap, long-press = right click, swipe = scroll), keyboard + shortcut keys |
+| Home | CPU/RAM/disk/battery, media + volume, lock/sleep/restart/shutdown, open URL, clipboard sync |
+| Apps | Open windows (view/close), searchable launcher for installed apps |
+| Files | Browse drives, upload, download, edit text, rename, delete (Recycle Bin), new folder |
+| Terminal | cmd / PowerShell with live output and a stop button |
+| Screen | Live screen with touch control, keyboard text + shortcut keys, **works on the lock screen** |
+
+Screen gestures: tap = click · double-tap = double-click · long-press = right-click · swipe = scroll.
+Locked PC: tap the screen or Space to wake it, type your PIN/password and tap **Send ↵**.
+
+## Lock-screen helper
+Ordinary programs cannot see or type into the Windows lock screen. `helper/helper.py` runs as SYSTEM: a
+supervisor (session 0) keeps a worker alive in the active console session; the worker follows the *input
+desktop* (Default ↔ Winlogon), captures it and injects input, and connects to the relay as role `helper`.
+It also works at the login screen after a reboot, before the agent has started.
+Limits: Windows Hello (fingerprint/face) and Ctrl+Alt+Del can't be sent; a sleeping PC is unreachable.
+Disable with `"lock_screen": false` in `C:\ProgramData\RemoteAccess\helper.json`.
 
 ## Security – read this
-This gives full control of your laptop to whoever holds your login. Use a long unique password, keep
-registration disabled, always use HTTPS. Each feature can be disabled on the laptop itself by editing
-`~/.remote_agent.json` (`"allow"`: terminal, files, screen, input, power, apps, clipboard). Revoke a laptop
-with "Remove" in the app. Login/pairing are rate limited; passwords use scrypt; device tokens are stored hashed.
+This gives full control of your laptop (including unlocking it) to whoever holds your login. Use a long unique
+password, disable registration, use HTTPS only, and consider putting **Cloudflare Access** (free) in front of the site.
+- Features can be disabled on the laptop in `~/.remote_agent.json` (`allow`: terminal, files, screen, input, power, apps, clipboard).
+- Passwords use scrypt; device tokens are stored hashed; login/pairing are rate-limited.
+- SYSTEM code lives only in an admin-only folder with its own Python copy (the shared Python folder is user-writable).
+- Never commit `server/data/` (secret key + database), tunnel credentials or `helper.json` — `.gitignore` covers them.
 
-## Known limits / next steps
-- Screen is streamed as JPEG over WebSocket (simple, works everywhere). WebRTC would lower latency.
-- Apps without a dedicated mobile page are used through the Screen tab (they still look like desktop apps);
-  native mobile pages exist for files, terminal, system, launcher. More adapters (browser, media player…) can be added as new tabs.
-- Not yet built: laptop-notification forwarding, multi-user/Postgres (SQLite is used), 2FA, interactive terminal input (stdin/PTY).
-- Windows only for now. Windows can't show the screen of a locked session/UAC prompts to a non-elevated agent.
+## Known limits / ideas
+Screen is JPEG over WebSocket (WebRTC would cut latency); not built: laptop notification forwarding, interactive
+terminal input (PTY), 2FA, Postgres/multi-user scale; Windows only.
