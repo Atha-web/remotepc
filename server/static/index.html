@@ -46,7 +46,7 @@ code{background:var(--bg);padding:2px 6px;border-radius:6px;word-break:break-all
 const $ = s => document.querySelector(s);
 const h = (t, a = {}, ...c) => {
   const e = document.createElement(t);
-  for (const [k, v] of Object.entries(a)) k.startsWith('on') ? e.addEventListener(k.slice(2), v) : k === 'class' ? e.className = v : e.setAttribute(k, v);
+  for (const [k, v] of Object.entries(a)) if (v == null || v === false) continue; else k.startsWith('on') ? e.addEventListener(k.slice(2), v) : k === 'class' ? e.className = v : e.setAttribute(k, v);
   for (const x of c.flat()) if (x != null && x !== false) e.append(x.nodeType ? x : document.createTextNode(x));
   return e;
 };
@@ -192,7 +192,7 @@ function tFiles(m) {
   const load = async p => { try { const r = await rpc('fs.list', { path: p }); fpath = r.path; draw(r); } catch (e) { toast(e.message); } };
   const draw = r => {
     box.replaceChildren(h('div', { class: 'row', style: 'margin-bottom:8px' },
-      h('button', { class: 'b', onclick: () => load(r.parent ?? '') , disabled: r.path === '' ? '' : null }, '↑'),
+      h('button', { class: 'b', onclick: () => load(r.parent ?? '') , disabled: r.path === '' ? '' : null }, '← Back'),
       h('div', { class: 'grow mut', style: 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap' }, r.path || 'This PC'),
       r.path && h('button', { class: 'b', onclick: () => up.click() }, '⬆ Upload'), r.path && h('button', { class: 'b', onclick: async () => { const n = prompt('New folder name'); if (n) { await send('fs.mkdir', { path: r.path, name: n }); load(r.path); } } }, '＋'))
       , ...r.items.map(it => h('div', { class: 'item', onclick: () => it.dir ? load(it.path) : fileMenu(it, r.path) },
