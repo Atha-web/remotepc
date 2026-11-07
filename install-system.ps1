@@ -40,8 +40,12 @@ try {
 
   # 5. Helper + tunnel config (device token and tunnel credentials end up readable by SYSTEM/Admins only)
   $agent = Get-Content "$UserHome\.remote_agent.json" -Raw | ConvertFrom-Json
-  @{ server = $agent.server; device_id = $agent.device_id; device_token = $agent.device_token; lock_screen = $true
-     allow = @{ screen = [bool]$agent.allow.screen; input = [bool]$agent.allow.input } } | ConvertTo-Json -Depth 4 | Set-Content "$dir\helper.json" -Encoding UTF8
+  # keep any settings you changed in an existing helper.json; only refresh the pairing details
+  $hj = @{ lock_screen = $true; autolock_seconds = 60 }
+  if (Test-Path "$dir\helper.json") { (Get-Content "$dir\helper.json" -Raw | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $hj[$_.Name] = $_.Value } }
+  $hj.server = $agent.server; $hj.device_id = $agent.device_id; $hj.device_token = $agent.device_token
+  $hj.allow = @{ screen = [bool]$agent.allow.screen; input = [bool]$agent.allow.input }
+  $hj | ConvertTo-Json -Depth 4 | Set-Content "$dir\helper.json" -Encoding UTF8
   $cfg = Get-Content "$UserHome\.cloudflared\config.yml" -Raw
   $credSrc = ([regex]::Match($cfg, 'credentials-file:\s*(.+)')).Groups[1].Value.Trim()
   Copy-Item $credSrc "$dir\cloudflared\cred.json" -Force
