@@ -183,6 +183,11 @@ def _init_winapi():
     sig(u32.DefWindowProcW, ctypes.c_ssize_t, VP, wt.UINT, wt.WPARAM, wt.LPARAM)
     sig(u32.LockWorkStation, wt.BOOL)
     sig(u32.WindowFromPoint, VP, wt.LONG, wt.LONG)
+    sig(u32.LoadCursorW, VP, VP, VP)
+    sig(u32.CopyIcon, VP, VP)
+    sig(u32.CreateCursor, VP, VP, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, VP, VP)
+    sig(u32.SetSystemCursor, wt.BOOL, VP, wt.DWORD)
+    sig(u32.SystemParametersInfoW, wt.BOOL, wt.UINT, wt.UINT, VP, wt.UINT)
 
 
 class WNDCLASSW(ctypes.Structure):
@@ -205,6 +210,43 @@ def _wndproc(hwnd, msg, wp, lp):
 
 
 _WNDPROC_REF = WNDPROC(_wndproc)  # keep alive for the process lifetime
+
+
+# The mouse pointer is drawn by Windows above every window, so a cover can't hide it. While privacy mode is on
+# the system pointers are swapped for an invisible one (originals are saved and put back afterwards).
+CURSOR_IDS = (32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648, 32649, 32650, 32651)
+CURSOR_MARK = BASE / "cursors_hidden"
+_saved_cursors = {}
+
+
+def hide_cursors():
+    blank_and, blank_xor = (ctypes.c_ubyte * 128)(*([0xFF] * 128)), (ctypes.c_ubyte * 128)()  # 32x32, transparent
+    inst = k32.GetModuleHandleW(None)
+    try:
+        CURSOR_MARK.write_text("1")  # lets a restarted worker repair the pointers if we crash while hidden
+    except Exception:
+        pass
+    for cid in CURSOR_IDS:
+        cur = u32.LoadCursorW(None, VP(cid))
+        if cur and cid not in _saved_cursors:
+            _saved_cursors[cid] = u32.CopyIcon(cur)
+        blank = u32.CreateCursor(inst, 0, 0, 32, 32, blank_and, blank_xor)
+        if blank:
+            u32.SetSystemCursor(blank, cid)  # takes ownership of `blank`
+
+
+def restore_cursors():
+    if _saved_cursors:
+        for cid, c in list(_saved_cursors.items()):
+            if c:
+                u32.SetSystemCursor(c, cid)
+        _saved_cursors.clear()
+    else:
+        u32.SystemParametersInfoW(0x57, 0, None, 0)  # SPI_SETCURSORS: reload from the registry scheme
+    try:
+        CURSOR_MARK.unlink()
+    except Exception:
+        pass
 
 
 class Privacy:
@@ -254,6 +296,7 @@ class Privacy:
             if not u32.SetWindowDisplayAffinity(hwnd, 0x11):  # WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+)
                 raise OSError("Windows refused to exclude the cover from screen capture")
             u32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE
+            hide_cursors()
             self.hwnd, self._ok = hwnd, True
             self._ready.set()
             msg, last = MSG(), 0
@@ -270,6 +313,7 @@ class Privacy:
             log("privacy cover error:", e)
         finally:
             if hwnd:
+                restore_cursors()
                 u32.DestroyWindow(hwnd)
             self.hwnd = None
             self._ready.set()
@@ -570,6 +614,11 @@ def worker():
     except Exception:
         pass
     cfg = json.loads(CFG.read_text(encoding="utf-8-sig"))  # PowerShell writes a BOM
+    _init_winapi()
+    if CURSOR_MARK.exists():  # previous worker died while pointers were hidden: put them back
+        u32.SystemParametersInfoW(0x57, 0, None, 0)
+        CURSOR_MARK.unlink()
+        log("restored mouse pointers after an unclean exit")
     log("worker started, pid", os.getpid())
     asyncio.run(Worker(cfg).run())
 
@@ -598,12 +647,16 @@ def selftest_privacy():
     lum = lambda im: round(ImageStat.Stat(im.convert("L")).mean[0], 1)
     before = lum(grab(w, h))
     pv = Privacy()
+    arrow0 = u32.LoadCursorW(None, VP(32512))
     pv.set(True)
     time.sleep(1.5)
+    arrow1 = u32.LoadCursorW(None, VP(32512))
     after = lum(grab(w, h))
     top = u32.WindowFromPoint(w // 2, h // 2)
     time.sleep(1.5)
     pv.set(False)
+    arrow2 = u32.LoadCursorW(None, VP(32512))
+    print("arrow pointer swapped while on:", arrow1 != arrow0, "| restored after:", arrow2 != arrow1)
     print(f"mean brightness before={before} with-cover={after}  (equal => cover is hidden from capture)")
     print("click-through:", top != pv.hwnd and top is not None, "| window under centre point:", top)
 
