@@ -426,7 +426,7 @@ def worker():
         ctypes.windll.shcore.SetProcessDpiAwareness(2)  # real pixel coordinates
     except Exception:
         pass
-    cfg = json.loads(CFG.read_text(encoding="utf-8"))
+    cfg = json.loads(CFG.read_text(encoding="utf-8-sig"))  # PowerShell writes a BOM
     log("worker started, pid", os.getpid())
     asyncio.run(Worker(cfg).run())
 
@@ -453,4 +453,9 @@ if __name__ == "__main__":
     elif mode == "selftest":
         selftest(sys.argv[2] if len(sys.argv) > 2 else "frame.jpg")
     else:
-        worker()
+        try:
+            worker()
+        except BaseException:
+            import traceback
+            log("WORKER CRASHED: " + traceback.format_exc())
+            raise
