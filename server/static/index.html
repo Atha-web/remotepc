@@ -51,7 +51,7 @@ const h = (t, a = {}, ...c) => {
   return e;
 };
 const store = { get: k => { try { return localStorage.getItem(k) } catch { return null } }, set: (k, v) => { try { localStorage.setItem(k, v) } catch {} }, del: k => { try { localStorage.removeItem(k) } catch {} } };
-let token = store.get('token'), device = null, ws = null, online = false, tab = 'home', timers = [];
+let token = store.get('token'), device = null, ws = null, online = false, agentUp = true, tab = 'home', timers = [];
 const root = $('#app');
 
 function toast(msg) { const t = h('div', { class: 'toast' }, msg); document.body.append(t); setTimeout(() => t.remove(), 3000); }
@@ -109,7 +109,7 @@ function connect() {
   ws.onmessage = ev => {
     if (typeof ev.data !== 'string') return frameHandler && frameHandler(ev.data);
     const m = JSON.parse(ev.data);
-    if (m.type === '_status') { online = m.online; updateStatus(); if (online) render(); return; }
+    if (m.type === '_status') { online = m.online; agentUp = m.agent !== false; updateStatus(); render(); return; }
     const p = pending[m.id]; if (!p) return;
     if (m.stream) return p.onStream && p.onStream(m.data);
     delete pending[m.id];
@@ -145,6 +145,7 @@ function render() {
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', b.dataset.k === tab));
   const m = $('#main'); m.replaceChildren();
   if (!online) { m.append(h('div', { class: 'card' }, 'Laptop is offline. Make sure the agent is running — it will reconnect automatically.')); return; }
+  if (!agentUp && tab !== 'screen') { m.append(h('div', { class: 'card' }, h('p', {}, 'The laptop agent is not running. The PC is probably at the login screen or just restarted.'), h('p', { class: 'mut' }, 'Screen control still works: open the Screen tab to sign in. The other tabs return once the agent starts.'), h('button', { class: 'b p', onclick: () => { tab = 'screen'; render(); } }, 'Open Screen'))); return; }
   ({ home: tHome, apps: tApps, files: tFiles, term: tTerm, screen: tScreen })[tab](m);
 }
 
@@ -280,12 +281,14 @@ function tScreen(m) {
   const txt = h('input', { placeholder: 'Type text to send…', autocapitalize: 'off' });
   const sel = (opts, cur, cb) => { const s = h('select', {}, opts.map(([v, l]) => h('option', { value: v, ...(v == cur ? { selected: '' } : {}) }, l))); s.onchange = () => { cb(+s.value); start(); }; return s; };
   m.append(wrap,
-    h('div', { class: 'row', style: 'margin:10px 0' }, txt, h('button', { class: 'b p', onclick: async () => { await send('input.text', { text: txt.value }); txt.value = ''; } }, 'Send')),
-    h('div', { class: 'grid' }, key('enter'), key('esc'), key('tab'), key('backspace'), key('up'), key('down'), key('left'), key('right'), key('win'), key('alt', 'tab'), key('ctrl', 'c'), key('ctrl', 'v'), key('alt', 'f4')),
+    h('div', { class: 'row', style: 'margin:10px 0' }, txt, h('button', { class: 'b', onclick: async () => { await send('input.text', { text: txt.value }); txt.value = ''; } }, 'Send'),
+      h('button', { class: 'b p', onclick: async () => { await send('input.text', { text: txt.value }); await send('input.key', { keys: ['enter'] }); txt.value = ''; } }, 'Send ↵')),
+    h('div', { class: 'grid' }, key('enter'), key('space'), key('esc'), key('tab'), key('backspace'), key('up'), key('down'), key('left'), key('right'), key('win'), key('alt', 'tab'), key('ctrl', 'c'), key('ctrl', 'v'), key('alt', 'f4')),
     h('div', { class: 'card', style: 'margin-top:12px' }, h('div', { class: 'row' },
       sel([[5, '5 fps'], [8, '8 fps'], [12, '12 fps'], [20, '20 fps']], fps, v => fps = v),
       sel([[640, 'Low'], [1000, 'Medium'], [1600, 'High']], width, v => width = v),
       h('label', { class: 'row mut' }, h('input', { type: 'checkbox', style: 'width:auto', onchange: e => dragMode = e.target.checked }), 'Drag mode')),
+      h('p', { class: 'mut' }, 'Locked screen? Tap the screen (or Space) to wake it, type your PIN/password above and tap Send ↵. '),
       h('p', { class: 'mut' }, 'Tap = click · double-tap = double-click · long-press = right-click · swipe = scroll (or drag with Drag mode).')));
   start();
 }
