@@ -279,16 +279,18 @@ function tScreen(m) {
     else if (!moved && !longDone) { const dbl = Date.now() - (cv._lastTap || 0) < 300; cv._lastTap = Date.now(); sendQuiet('input.click', { ...startP, double: dbl }); } e.preventDefault(); }, { passive: false });
   const key = (...k) => h('button', { class: 'b', onclick: () => send('input.key', { keys: k }) }, k.join('+'));
   const txt = h('input', { placeholder: 'Type text to send…', autocapitalize: 'off' });
+  const enter = h('input', { type: 'checkbox', style: 'width:auto', onchange: e => store.set('enterAfter', e.target.checked ? '1' : '0') });
+  enter.checked = store.get('enterAfter') === '1';
   const sel = (opts, cur, cb) => { const s = h('select', {}, opts.map(([v, l]) => h('option', { value: v, ...(v == cur ? { selected: '' } : {}) }, l))); s.onchange = () => { cb(+s.value); start(); }; return s; };
   m.append(wrap,
-    h('div', { class: 'row', style: 'margin:10px 0' }, txt, h('button', { class: 'b', onclick: async () => { await send('input.text', { text: txt.value }); txt.value = ''; } }, 'Send'),
-      h('button', { class: 'b p', onclick: async () => { await send('input.text', { text: txt.value }); await send('input.key', { keys: ['enter'] }); txt.value = ''; } }, 'Send ↵')),
+    h('div', { class: 'row', style: 'margin:10px 0' }, txt, h('button', { class: 'b p', onclick: async () => { await send('input.text', { text: txt.value }); if (enter.checked) await send('input.key', { keys: ['enter'] }); txt.value = ''; } }, 'Send')),
+    h('label', { class: 'row mut', style: 'margin-bottom:10px' }, enter, 'Press Enter after sending (search boxes, PIN/password)'),
     h('div', { class: 'grid' }, key('enter'), key('space'), key('esc'), key('tab'), key('backspace'), key('up'), key('down'), key('left'), key('right'), key('win'), key('alt', 'tab'), key('ctrl', 'c'), key('ctrl', 'v'), key('alt', 'f4')),
     h('div', { class: 'card', style: 'margin-top:12px' }, h('div', { class: 'row' },
       sel([[5, '5 fps'], [8, '8 fps'], [12, '12 fps'], [20, '20 fps']], fps, v => fps = v),
       sel([[640, 'Low'], [1000, 'Medium'], [1600, 'High']], width, v => width = v),
       h('label', { class: 'row mut' }, h('input', { type: 'checkbox', style: 'width:auto', onchange: e => dragMode = e.target.checked }), 'Drag mode')),
-      h('p', { class: 'mut' }, 'Locked screen? Tap the screen (or Space) to wake it, type your PIN/password above and tap Send ↵. '),
+      h('p', { class: 'mut' }, 'Locked screen? Tap the screen (or Space) to wake it, type your PIN/password above, tick "Press Enter after sending" and tap Send. '),
       h('p', { class: 'mut' }, 'Tap = click · double-tap = double-click · long-press = right-click · swipe = scroll (or drag with Drag mode).')));
   start();
 }
