@@ -181,7 +181,7 @@ def devices(authorization: str | None = Header(None)):
     uid = current_user(authorization)
     with db() as conn:
         rows = conn.execute("SELECT id,name,created FROM devices WHERE user_id=?", (uid,)).fetchall()
-    return [{**dict(r), "online": r["id"] in hub and hub[r["id"]].agent is not None} for r in rows]
+    return [{**dict(r), "online": r["id"] in hub and hub[r["id"]].online} for r in rows]
 
 
 @app.delete("/api/devices/{dev_id}")
@@ -190,19 +190,35 @@ async def delete_device(dev_id: str, authorization: str | None = Header(None)):
     with db() as conn:
         conn.execute("DELETE FROM devices WHERE id=? AND user_id=?", (dev_id, uid))
     room = hub.get(dev_id)
-    if room and room.agent:
-        await room.agent.close()
+    for p in (room.peers() if room else []):
+        await p.close()
     return {"ok": True}
 
 
 # ---------------------------------------------------------------- WebSocket relay
 class Room:
+    """One laptop. `agent` = user-session agent (files, terminal, apps...).
+    `helper` = optional SYSTEM-level helper (screen + input, works on the lock screen)."""
+
     def __init__(self):
         self.agent: WebSocket | None = None
+        self.helper: WebSocket | None = None
         self.clients: dict[str, WebSocket] = {}
+
+    @property
+    def online(self) -> bool:
+        return self.agent is not None or self.helper is not None
+
+    def status(self) -> dict:
+        return {"type": "_status", "online": self.online, "agent": self.agent is not None,
+                "helper": self.helper is not None}
+
+    def peers(self):
+        return [p for p in (self.agent, self.helper) if p]
 
 
 hub: dict[str, Room] = {}
+DESKTOP_PREFIXES = ("screen.", "input.")  # served by the helper when it is connected
 
 
 async def safe_send(ws: WebSocket, data):
@@ -215,9 +231,13 @@ async def safe_send(ws: WebSocket, data):
         pass
 
 
-async def notify_agent_clients(room: Room):
-    if room.agent:
-        await safe_send(room.agent, {"type": "_clients", "n": len(room.clients)})
+async def notify_peers(room: Room):
+    for p in room.peers():
+        await safe_send(p, {"type": "_clients", "n": len(room.clients)})
+
+
+async def broadcast_status(room: Room):
+    await asyncio.gather(*(safe_send(c, room.status()) for c in list(room.clients.values())))
 
 
 async def first_message(ws: WebSocket) -> dict:
@@ -242,13 +262,17 @@ async def ws_agent(ws: WebSocket):
     if not row or not hmac.compare_digest(row["token_hash"], sha(token)):
         await ws.close(4003)
         return
+    role = "helper" if hello.get("role") == "helper" else "agent"
     room = hub.setdefault(dev_id, Room())
-    if room.agent:  # newer connection replaces stale one
-        await room.agent.close()
-    room.agent = ws
-    for c in list(room.clients.values()):
-        await safe_send(c, {"type": "_status", "online": True})
-    await notify_agent_clients(room)
+    old = getattr(room, role)
+    if old:  # newer connection replaces a stale one
+        try:
+            await old.close()
+        except Exception:
+            pass
+    setattr(room, role, ws)
+    await broadcast_status(room)
+    await notify_peers(room)
     try:
         while True:
             msg = await ws.receive()
@@ -268,10 +292,9 @@ async def ws_agent(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
-        if room.agent is ws:
-            room.agent = None
-            for c in list(room.clients.values()):
-                await safe_send(c, {"type": "_status", "online": False})
+        if getattr(room, role) is ws:
+            setattr(room, role, None)
+            await broadcast_status(room)
 
 
 @app.websocket("/ws/client")
@@ -290,29 +313,29 @@ async def ws_client(ws: WebSocket):
     room = hub.setdefault(dev_id, Room())
     cid = secrets.token_hex(6)
     room.clients[cid] = ws
-    await safe_send(ws, {"type": "_status", "online": room.agent is not None})
-    await notify_agent_clients(room)
+    await safe_send(ws, room.status())
+    await notify_peers(room)
     try:
         while True:
-            text = await ws.receive_text()
-            if not room.agent:
-                try:
-                    mid = json.loads(text).get("id")
-                except Exception:
-                    mid = None
-                await safe_send(ws, {"id": mid, "ok": False, "error": "Laptop is offline"})
-                continue
             try:
-                m = json.loads(text)
-            except Exception:
+                m = json.loads(await ws.receive_text())
+            except json.JSONDecodeError:
+                continue
+            t = str(m.get("type", ""))
+            if t.startswith("_"):
+                continue  # control messages are server-internal
+            target = room.helper if (t.startswith(DESKTOP_PREFIXES) and room.helper) else room.agent
+            if target is None:
+                await safe_send(ws, {"id": m.get("id"), "ok": False,
+                                     "error": "Laptop agent is offline (PC may be at the login screen)"})
                 continue
             m["cid"] = cid
-            await safe_send(room.agent, m)
+            await safe_send(target, m)
     except WebSocketDisconnect:
         pass
     finally:
         room.clients.pop(cid, None)
-        await notify_agent_clients(room)
+        await notify_peers(room)
 
 
 # ---------------------------------------------------------------- static PWA
